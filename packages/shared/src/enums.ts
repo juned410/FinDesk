@@ -34,6 +34,13 @@ export const TXN_KINDS = [
 ] as const;
 export type TxnKind = (typeof TXN_KINDS)[number];
 
+/** Where a journal entry came from. Later phases add INVOICE, PURCHASE, GST, ... */
+export const JOURNAL_SOURCES = ['MANUAL', 'TXN', 'IMPORT', 'LOAN', 'OPENING', 'REVERSAL'] as const;
+export type JournalSource = (typeof JOURNAL_SOURCES)[number];
+
+export const JOURNAL_STATUSES = ['POSTED', 'REVERSED'] as const;
+export type JournalStatus = (typeof JOURNAL_STATUSES)[number];
+
 export const DIRECTIONS = ['IN', 'OUT'] as const;
 export type Direction = (typeof DIRECTIONS)[number];
 

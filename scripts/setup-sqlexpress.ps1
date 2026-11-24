@@ -1,6 +1,6 @@
 # FinDesk - local SQL Server Express setup (development).
 # Run ONCE from an ADMINISTRATOR PowerShell:
-#   powershell -ExecutionPolicy Bypass -File D:\finance-app\scripts\setup-sqlexpress.ps1
+#   powershell -ExecutionPolicy Bypass -File E:\FinDesk\scripts\setup-sqlexpress.ps1
 #
 # What it does (safe to re-run):
 #   1. Installs SQL Server 2022 Express (instance SQLEXPRESS) if missing
@@ -22,7 +22,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw 'Please run this script from an Administrator PowerShell window.'
 }
 if (-not (Test-Path $EnvFile)) {
-    throw ".env not found at $EnvFile. Run 'npm run setup:env' in D:\finance-app first."
+    throw ".env not found at $EnvFile. Run 'npm run setup:env' in E:\FinDesk first."
 }
 $envLine = Select-String -Path $EnvFile -Pattern '^\s*DB_APP_PASSWORD\s*=\s*(.+?)\s*$' | Select-Object -First 1
 if (-not $envLine) { throw 'DB_APP_PASSWORD is missing from .env.' }
@@ -92,6 +92,6 @@ try {
 }
 
 Write-Host "`nDone. Next, in a normal PowerShell:" -ForegroundColor Green
-Write-Host '  cd D:\finance-app'
+Write-Host '  cd E:\FinDesk'
 Write-Host '  npm run db:migrate      (name the migration: init)'
 Write-Host '  npm run dev'

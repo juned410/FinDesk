@@ -10,20 +10,20 @@ Choose **Option A** (scripted, about 10 minutes) or **Option B** (manual, throug
 
 ## Option A – run the prepared script (recommended)
 
-Script: `D:\finance-app\scripts\setup-sqlexpress.ps1`. Please review it first; it is about 100 lines with comments.
+Script: `E:\FinDesk\scripts\setup-sqlexpress.ps1`. Please review it first; it is about 100 lines with comments.
 
 It does the following:
 1. Installs SQL Server 2022 Express (instance `SQLEXPRESS`) with `winget`, if it is not already installed.
 2. Enables TCP/IP on fixed port **1433** in the registry, which is what SQL Server Configuration Manager does.
 3. Sets authentication to **Mixed Mode** (Windows + SQL logins).
 4. Restarts the service and sets it to start automatically.
-5. Creates the SQL login **`findesk`** with server role **`dbcreator`** only, not sysadmin. The password is read from `D:\finance-app\.env`, so it is never shown on screen.
+5. Creates the SQL login **`findesk`** with server role **`dbcreator`** only, not sysadmin. The password is read from `E:\FinDesk\.env`, so it is never shown on screen.
 6. Tests the connection.
 
 Run it from an **elevated** PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File D:\finance-app\scripts\setup-sqlexpress.ps1
+powershell -ExecutionPolicy Bypass -File E:\FinDesk\scripts\setup-sqlexpress.ps1
 ```
 
 `-ExecutionPolicy Bypass` applies only to this one process, so the unsigned local script can run. It does not change the machine's execution policy.
@@ -55,7 +55,7 @@ No inbound firewall rule is needed. The application connects from this PC only.
 ### 3. Create the application login
 Connect as an administrator (SSMS, or `sqlcmd -S localhost\SQLEXPRESS -E`) and run the script below.
 
-**The password must be typed by the PC's user.** Ask them to enter the value of `DB_APP_PASSWORD` from `D:\finance-app\.env` in place of `<PASSWORD>`, and do not save the script afterwards.
+**The password must be typed by the PC's user.** Ask them to enter the value of `DB_APP_PASSWORD` from `E:\FinDesk\.env` in place of `<PASSWORD>`, and do not save the script afterwards.
 
 ```sql
 CREATE LOGIN [findesk] WITH PASSWORD = N'<PASSWORD>', CHECK_POLICY = ON, CHECK_EXPIRATION = OFF;

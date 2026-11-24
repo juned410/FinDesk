@@ -17,13 +17,13 @@ Personal and business finance management: accounts, transactions, bank imports, 
 1. **Node.js 22 or 24 LTS (recommended).** Node 20 has reached end of life. Install with `winget install OpenJS.NodeJS.LTS`.
 2. **Project dependencies and secrets** (normal PowerShell):
    ```powershell
-   cd D:\finance-app
+   cd E:\FinDesk
    npm run setup:env            # creates .env with random secrets (never commit it)
    npm install
    ```
 3. **Local SQL Server 2022 Express.** Open an *Administrator* PowerShell and run:
    ```powershell
-   powershell -ExecutionPolicy Bypass -File D:\finance-app\scripts\setup-sqlexpress.ps1
+   powershell -ExecutionPolicy Bypass -File E:\FinDesk\scripts\setup-sqlexpress.ps1
    ```
    The script installs SQL Server Express if it is missing, turns on TCP port 1433 and SQL logins,
    and creates the `findesk` login using the password from `.env`. It is safe to run again.
