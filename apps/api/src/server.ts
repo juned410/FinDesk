@@ -6,7 +6,7 @@ import { createApp } from './app';
 const config = loadConfigFromEnvFile();
 const logger = createLogger(config.LOG_LEVEL, config.NODE_ENV === 'development');
 
-const app = createApp({ config, logger, checkDb: () => checkDatabase() });
+const app = createApp({ config, logger, checkDb: () => checkDatabase(), db: prisma });
 
 const server = app.listen(config.API_PORT, config.API_HOST, () => {
   logger.info(`FinDesk API listening on http://${config.API_HOST}:${config.API_PORT}`);

@@ -28,18 +28,41 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
 
     if (err instanceof AppError) {
       res.status(err.status).json({
-        error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) },
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(err.details ? { details: err.details } : {}),
+        },
+      });
+      return;
+    }
+
+    // File upload limits (multer)
+    if ((err as { name?: string })?.name === 'MulterError') {
+      const code = (err as { code?: string }).code;
+      res.status(400).json({
+        error: {
+          code: 'UPLOAD_REJECTED',
+          message:
+            code === 'LIMIT_FILE_SIZE'
+              ? 'The file is too large (maximum 5 MB)'
+              : 'The upload was rejected',
+        },
       });
       return;
     }
 
     const bodyErr = err as BodyParserError;
     if (bodyErr?.type === 'entity.parse.failed') {
-      res.status(400).json({ error: { code: 'INVALID_JSON', message: 'Request body is not valid JSON' } });
+      res
+        .status(400)
+        .json({ error: { code: 'INVALID_JSON', message: 'Request body is not valid JSON' } });
       return;
     }
     if (bodyErr?.type === 'entity.too.large') {
-      res.status(413).json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } });
+      res
+        .status(413)
+        .json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'Request body is too large' } });
       return;
     }
 

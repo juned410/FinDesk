@@ -40,6 +40,17 @@ npm run dev        # API on http://127.0.0.1:4000, web on http://localhost:5173
 
 SQL Server runs as a Windows service and starts automatically with the PC.
 
+## Signing in
+
+On first run the app opens a one-time **Create account** screen for the owner. Next it shows a QR code: scan it with an authenticator app (Google Authenticator or Microsoft Authenticator). Every sign-in needs your password and the 6-digit code from that app.
+
+- 5 wrong passwords or codes lock sign-in for 15 minutes.
+- **Lost your phone?** On the PC that runs FinDesk:
+  ```powershell
+  npm run auth:reset-2fa -w @findesk/api -- you@example.com
+  ```
+  This turns 2FA off and signs out every device. The next sign-in shows a new QR code.
+
 ## Viewing the database in DBeaver
 
 New connection → **SQL Server**:

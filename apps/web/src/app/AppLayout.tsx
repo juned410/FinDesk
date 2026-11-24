@@ -1,8 +1,10 @@
 import {
   ActionIcon,
   AppShell,
+  Avatar,
   Burger,
   Group,
+  Menu,
   NavLink,
   SegmentedControl,
   Text,
@@ -10,9 +12,11 @@ import {
   useMantineColorScheme,
 } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { IconMoon, IconSun, IconWallet } from '@tabler/icons-react';
-import { Link, Outlet, useLocation } from 'react-router';
+import { IconLogout, IconMoon, IconSettings, IconSun, IconWallet } from '@tabler/icons-react';
+import { useMutation } from '@tanstack/react-query';
+import { Link, Outlet, useLocation, useNavigate } from 'react-router';
 import type { ViewScope } from '@findesk/shared';
+import { authApi, useApplySession, useMe } from '../features/auth/api';
 import { NAV_ITEMS } from './navigation';
 import { useScope } from './ScopeContext';
 import classes from './AppLayout.module.css';
@@ -29,6 +33,22 @@ export function AppLayout() {
   const { scope, setScope } = useScope();
   const { setColorScheme } = useMantineColorScheme();
   const colorScheme = useComputedColorScheme('light');
+  const me = useMe();
+  const applySession = useApplySession();
+  const navigate = useNavigate();
+  const logout = useMutation({
+    mutationFn: authApi.logout,
+    onSettled: () => {
+      applySession(null);
+      void navigate('/login', { replace: true });
+    },
+  });
+  const initials = (me.data?.user.displayName ?? '?')
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
 
   return (
     <AppShell
@@ -39,7 +59,13 @@ export function AppLayout() {
       <AppShell.Header>
         <Group h="100%" px="md" justify="space-between" wrap="nowrap">
           <Group gap="xs" wrap="nowrap">
-            <Burger opened={opened} onClick={toggle} hiddenFrom="sm" size="sm" aria-label="Toggle navigation" />
+            <Burger
+              opened={opened}
+              onClick={toggle}
+              hiddenFrom="sm"
+              size="sm"
+              aria-label="Toggle navigation"
+            />
             <IconWallet size={26} className={classes.logoIcon} />
             <Text fw={700} size="lg" className={classes.logoText}>
               FinDesk
@@ -61,6 +87,37 @@ export function AppLayout() {
             >
               {colorScheme === 'dark' ? <IconSun size={18} /> : <IconMoon size={18} />}
             </ActionIcon>
+            <Menu position="bottom-end" width={220} withinPortal>
+              <Menu.Target>
+                <ActionIcon variant="subtle" size="lg" radius="xl" aria-label="Account menu">
+                  <Avatar size={32} radius="xl" color="teal">
+                    {initials}
+                  </Avatar>
+                </ActionIcon>
+              </Menu.Target>
+              <Menu.Dropdown>
+                <Menu.Label>
+                  <Text size="sm" fw={600} c="var(--mantine-color-text)" truncate>
+                    {me.data?.user.displayName}
+                  </Text>
+                  <Text size="xs" c="dimmed" truncate>
+                    {me.data?.user.email}
+                  </Text>
+                </Menu.Label>
+                <Menu.Divider />
+                <Menu.Item component={Link} to="/settings" leftSection={<IconSettings size={16} />}>
+                  Settings
+                </Menu.Item>
+                <Menu.Item
+                  color="red"
+                  leftSection={<IconLogout size={16} />}
+                  onClick={() => logout.mutate()}
+                  disabled={logout.isPending}
+                >
+                  Sign out
+                </Menu.Item>
+              </Menu.Dropdown>
+            </Menu>
           </Group>
         </Group>
       </AppShell.Header>

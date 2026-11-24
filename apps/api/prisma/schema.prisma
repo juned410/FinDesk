@@ -28,6 +28,8 @@ model User {
   /// TOTP secret, AES-256-GCM encrypted with DATA_ENCRYPTION_KEY
   totpSecretEnc    String?   @db.NVarChar(512)
   totpEnabled      Boolean   @default(false)
+  /// Last TOTP time-step accepted; a code can never be used twice
+  totpLastUsedStep Int?
   failedLoginCount Int       @default(0)
   lockedUntil      DateTime?
   /// en | hinglish
@@ -402,6 +404,18 @@ model ImportRow {
   suggestedCategoryId Int?
   suggestedCategory   Category?   @relation(fields: [suggestedCategoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   suggestedScope      String?     @db.VarChar(10)
+  /// INCOME | EXPENSE | TRANSFER
+  suggestedKind       String?     @db.VarChar(20)
+  /// For suggested transfers (ATM withdrawal -> cash, card bill -> credit card)
+  suggestedToAccountId Int?
+  /// CASH | UPI | NEFT | ... detected from the narration
+  paymentMode         String?     @db.VarChar(12)
+  /// Existing transaction this row probably duplicates
+  duplicateOfTxnId    Int?
+  /// Category rule that produced the suggestion
+  ruleId              Int?
+  /// How the suggestion was made: TRANSFER | RULE | HISTORY | HINT | FALLBACK
+  suggestionSource    String?     @db.VarChar(10)
   txnId               Int?
   txn                 Txn?        @relation(fields: [txnId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
