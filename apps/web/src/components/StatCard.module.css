@@ -1,0 +1,10 @@
+.label {
+  letter-spacing: 0.04em;
+}
+
+.value {
+  font-size: 1.6rem;
+  font-weight: 700;
+  line-height: 1.3;
+  margin-top: 4px;
+}

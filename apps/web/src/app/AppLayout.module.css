@@ -1,0 +1,17 @@
+.logoIcon {
+  color: var(--mantine-primary-color-filled);
+  flex-shrink: 0;
+}
+
+.logoText {
+  letter-spacing: -0.01em;
+
+  @media (max-width: $mantine-breakpoint-xs) {
+    display: none;
+  }
+}
+
+.navLink {
+  border-radius: var(--mantine-radius-md);
+  margin-bottom: 2px;
+}

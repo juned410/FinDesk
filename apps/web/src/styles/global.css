@@ -1,0 +1,16 @@
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--mantine-color-body);
+  color: var(--mantine-color-text);
+}
+
+/* Amounts line up when every digit has the same width. */
+.amount {
+  font-variant-numeric: tabular-nums;
+}

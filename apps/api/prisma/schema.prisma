@@ -1,0 +1,575 @@
+// FinDesk database schema - Phase 1 (foundation, personal finance, loans).
+//
+// Conventions:
+// - SQL Server via Prisma has no enum/Json support: enum-like columns are VarChar validated
+//   against the constants in @findesk/shared; JSON is stored as NVarChar(Max) text.
+// - Money is Decimal(18,2); interest rates are Decimal(7,4) percentages.
+// - Calendar dates use @db.Date. Timestamps are UTC DateTime.
+// - Every relation uses NoAction: financial data is never hard-deleted (corrections are
+//   reversal entries), and SQL Server rejects multiple cascade paths anyway.
+// - No @unique on nullable columns: SQL Server unique indexes allow only one NULL.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlserver"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────── Identity & security ───────────────────────────────
+
+model User {
+  id               Int       @id @default(autoincrement())
+  email            String    @unique @db.NVarChar(320)
+  displayName      String    @db.NVarChar(100)
+  passwordHash     String    @db.NVarChar(255)
+  /// TOTP secret, AES-256-GCM encrypted with DATA_ENCRYPTION_KEY
+  totpSecretEnc    String?   @db.NVarChar(512)
+  totpEnabled      Boolean   @default(false)
+  failedLoginCount Int       @default(0)
+  lockedUntil      DateTime?
+  /// en | hinglish
+  language         String    @default("en") @db.VarChar(10)
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  sessions          Session[]
+  auditLogs         AuditLog[]
+  settings          AppSetting[]
+  ledgerAccounts    LedgerAccount[]
+  financialAccounts FinancialAccount[]
+  categories        Category[]
+  categoryRules     CategoryRule[]
+  journalEntries    JournalEntry[]
+  txns              Txn[]
+  importProfiles    ImportProfile[]
+  importBatches     ImportBatch[]
+  budgets           Budget[]
+  recurringPayments RecurringPayment[]
+  goals             Goal[]
+  loans             Loan[]
+}
+
+model Session {
+  /// SHA-256 hex of the random session token (the raw token lives only in the cookie)
+  id                String    @id @db.VarChar(64)
+  userId            Int
+  user              User      @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  twoFactorVerified Boolean   @default(false)
+  ip                String?   @db.VarChar(45)
+  userAgent         String?   @db.NVarChar(400)
+  createdAt         DateTime  @default(now())
+  lastSeenAt        DateTime  @default(now())
+  expiresAt         DateTime
+  revokedAt         DateTime?
+
+  @@index([userId])
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// CREATE | UPDATE | REVERSE | DELETE | LOGIN | LOGIN_FAILED | ...
+  action    String   @db.VarChar(40)
+  entity    String   @db.VarChar(60)
+  entityId  String?  @db.VarChar(60)
+  /// JSON snapshot before the change (sensitive fields removed)
+  before    String?  @db.NVarChar(Max)
+  /// JSON snapshot after the change (sensitive fields removed)
+  after     String?  @db.NVarChar(Max)
+  ip        String?  @db.VarChar(45)
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([entity, entityId])
+}
+
+model AppSetting {
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  key       String   @db.VarChar(100)
+  value     String   @db.NVarChar(Max)
+  updatedAt DateTime @updatedAt
+
+  @@id([userId, key])
+}
+
+// ─────────────────────────────────────── Ledger ───────────────────────────────────────
+
+/// Chart of accounts. Users mostly see FinancialAccounts and Categories; these back them.
+model LedgerAccount {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  user      User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  code      String   @db.VarChar(20)
+  name      String   @db.NVarChar(150)
+  /// ASSET | LIABILITY | EQUITY | INCOME | EXPENSE
+  type      String   @db.VarChar(10)
+  /// PERSONAL | BUSINESS
+  scope     String   @db.VarChar(10)
+  parentId  Int?
+  parent    LedgerAccount?  @relation("LedgerAccountTree", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  children  LedgerAccount[] @relation("LedgerAccountTree")
+  isSystem  Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  journalLines     JournalLine[]
+  financialAccount FinancialAccount?
+  categories       Category[]
+  loan             Loan?
+
+  @@unique([userId, code])
+}
+
+model JournalEntry {
+  id           Int      @id @default(autoincrement())
+  userId       Int
+  user         User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  entryDate    DateTime @db.Date
+  narration    String   @db.NVarChar(500)
+  /// MANUAL | TXN | IMPORT | LOAN | OPENING | REVERSAL (later: INVOICE, PURCHASE, ...)
+  source       String   @db.VarChar(30)
+  sourceId     String?  @db.VarChar(60)
+  /// POSTED | REVERSED
+  status       String   @default("POSTED") @db.VarChar(10)
+  reversalOfId Int?
+  reversalOf   JournalEntry?  @relation("JournalReversal", fields: [reversalOfId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  reversedBy   JournalEntry[] @relation("JournalReversal")
+  createdAt    DateTime @default(now())
+
+  lines JournalLine[]
+  txns  Txn[]
+
+  @@index([userId, entryDate])
+  @@index([source, sourceId])
+}
+
+/// Invariant (enforced by the posting service): per entry, sum(debit) == sum(credit).
+model JournalLine {
+  id              Int           @id @default(autoincrement())
+  entryId         Int
+  entry           JournalEntry  @relation(fields: [entryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  ledgerAccountId Int
+  ledgerAccount   LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  debit           Decimal       @default(0) @db.Decimal(18, 2)
+  credit          Decimal       @default(0) @db.Decimal(18, 2)
+  /// PERSONAL | BUSINESS
+  scope           String        @db.VarChar(10)
+  categoryId      Int?
+  category        Category?     @relation(fields: [categoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  memo            String?       @db.NVarChar(300)
+
+  @@index([entryId])
+  @@index([ledgerAccountId])
+  @@index([categoryId])
+}
+
+// ─────────────────────────────── Accounts & categories ───────────────────────────────
+
+/// Bank accounts, cash, credit cards and wallets.
+model FinancialAccount {
+  id              Int           @id @default(autoincrement())
+  userId          Int
+  user            User          @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// BANK | CASH | CREDIT_CARD | WALLET
+  kind            String        @db.VarChar(20)
+  name            String        @db.NVarChar(100)
+  institution     String?       @db.NVarChar(100)
+  /// Only the last 4 digits are stored - never the full account/card number
+  last4           String?       @db.VarChar(4)
+  ifsc            String?       @db.VarChar(11)
+  /// PERSONAL | BUSINESS
+  scope           String        @db.VarChar(10)
+  currency        String        @default("INR") @db.Char(3)
+  openingBalance  Decimal       @default(0) @db.Decimal(18, 2)
+  openingDate     DateTime      @db.Date
+  ledgerAccountId Int           @unique
+  ledgerAccount   LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  isActive        Boolean       @default(true)
+  notes           String?       @db.NVarChar(500)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  txns              Txn[]              @relation("TxnAccount")
+  incomingTransfers Txn[]              @relation("TxnToAccount")
+  importBatches     ImportBatch[]
+  recurringPayments RecurringPayment[]
+  goals             Goal[]
+  repaidLoans       Loan[]
+
+  @@index([userId])
+}
+
+model Category {
+  id              Int           @id @default(autoincrement())
+  userId          Int
+  user            User          @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  name            String        @db.NVarChar(100)
+  /// INCOME | EXPENSE
+  kind            String        @db.VarChar(10)
+  /// PERSONAL | BUSINESS | BOTH
+  scope           String        @db.VarChar(10)
+  parentId        Int?
+  parent          Category?     @relation("CategoryTree", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  children        Category[]    @relation("CategoryTree")
+  /// Income/expense ledger account this category posts to
+  ledgerAccountId Int
+  ledgerAccount   LedgerAccount @relation(fields: [ledgerAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  icon            String?       @db.VarChar(50)
+  color           String?       @db.VarChar(20)
+  isSystem        Boolean       @default(false)
+  isActive        Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+
+  journalLines      JournalLine[]
+  txns              Txn[]
+  txnSplits         TxnSplit[]
+  rules             CategoryRule[]
+  budgets           Budget[]
+  recurringPayments RecurringPayment[]
+  importRows        ImportRow[]
+
+  @@unique([userId, kind, parentId, name])
+}
+
+/// Auto-categorisation rules learned from imports ("remember this").
+model CategoryRule {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  user       User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  name       String?  @db.NVarChar(100)
+  /// DESCRIPTION | COUNTERPARTY | REFERENCE
+  matchField String   @default("DESCRIPTION") @db.VarChar(20)
+  /// CONTAINS | STARTS_WITH | EQUALS | REGEX
+  matchType  String   @default("CONTAINS") @db.VarChar(20)
+  pattern    String   @db.NVarChar(200)
+  /// IN | OUT | null = both
+  direction  String?  @db.VarChar(3)
+  amountMin  Decimal? @db.Decimal(18, 2)
+  amountMax  Decimal? @db.Decimal(18, 2)
+  categoryId Int
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// PERSONAL | BUSINESS
+  scope      String   @db.VarChar(10)
+  priority   Int      @default(100)
+  hitCount   Int      @default(0)
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  @@index([userId, isActive, priority])
+}
+
+// ──────────────────────────────────── Transactions ────────────────────────────────────
+
+/// User-facing transaction. Each active Txn has a posted JournalEntry behind it.
+model Txn {
+  id                   Int               @id @default(autoincrement())
+  userId               Int
+  user                 User              @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  txnDate              DateTime          @db.Date
+  /// INCOME | EXPENSE | TRANSFER | LOAN_DISBURSEMENT | LOAN_PAYMENT | ADJUSTMENT
+  kind                 String            @db.VarChar(20)
+  /// IN | OUT relative to financialAccount
+  direction            String            @db.VarChar(3)
+  amount               Decimal           @db.Decimal(18, 2)
+  financialAccountId   Int
+  financialAccount     FinancialAccount  @relation("TxnAccount", fields: [financialAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// Destination account for transfers
+  toFinancialAccountId Int?
+  toFinancialAccount   FinancialAccount? @relation("TxnToAccount", fields: [toFinancialAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  categoryId           Int?
+  category             Category?         @relation(fields: [categoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// PERSONAL | BUSINESS | SPLIT
+  scope                String            @db.VarChar(10)
+  /// CASH | UPI | NEFT | IMPS | RTGS | CARD | CHEQUE | AUTO_DEBIT | OTHER
+  paymentMode          String?           @db.VarChar(12)
+  counterparty         String?           @db.NVarChar(150)
+  description          String            @db.NVarChar(500)
+  /// UTR / cheque no. / bank reference
+  reference            String?           @db.NVarChar(100)
+  notes                String?           @db.NVarChar(1000)
+  /// ACTIVE | REVERSED
+  status               String            @default("ACTIVE") @db.VarChar(10)
+  journalEntryId       Int?
+  journalEntry         JournalEntry?     @relation(fields: [journalEntryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  importBatchId        Int?
+  importBatch          ImportBatch?      @relation(fields: [importBatchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// SHA-256 of (account, date, amount, direction, normalised description, reference)
+  dedupeHash           String?           @db.VarChar(64)
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  splits       TxnSplit[]
+  loanPayments LoanPayment[]
+  importRows   ImportRow[]
+
+  @@index([userId, txnDate])
+  @@index([financialAccountId, txnDate])
+  @@index([financialAccountId, dedupeHash])
+}
+
+/// Parts of a SPLIT transaction (e.g. a fuel bill partly personal, partly business).
+model TxnSplit {
+  id         Int      @id @default(autoincrement())
+  txnId      Int
+  txn        Txn      @relation(fields: [txnId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// PERSONAL | BUSINESS
+  scope      String   @db.VarChar(10)
+  categoryId Int
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  amount     Decimal  @db.Decimal(18, 2)
+  memo       String?  @db.NVarChar(300)
+
+  @@index([txnId])
+}
+
+// ─────────────────────────────────── Bank imports ───────────────────────────────────
+
+/// Saved column mapping for a bank's CSV/Excel statement format.
+model ImportProfile {
+  id                Int      @id @default(autoincrement())
+  userId            Int
+  user              User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  name              String   @db.NVarChar(100)
+  institution       String?  @db.NVarChar(100)
+  headerRow         Int      @default(1)
+  dateColumn        String   @db.NVarChar(100)
+  /// e.g. DD/MM/YYYY, DD-MMM-YYYY
+  dateFormat        String   @db.VarChar(30)
+  descriptionColumn String   @db.NVarChar(100)
+  /// DEBIT_CREDIT (two columns) | SIGNED (one +/- column) | AMOUNT_WITH_TYPE (amount + Dr/Cr column)
+  amountMode        String   @db.VarChar(20)
+  debitColumn       String?  @db.NVarChar(100)
+  creditColumn      String?  @db.NVarChar(100)
+  amountColumn      String?  @db.NVarChar(100)
+  typeColumn        String?  @db.NVarChar(100)
+  balanceColumn     String?  @db.NVarChar(100)
+  referenceColumn   String?  @db.NVarChar(100)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  batches ImportBatch[]
+}
+
+model ImportBatch {
+  id                 Int              @id @default(autoincrement())
+  userId             Int
+  user               User             @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  financialAccountId Int
+  financialAccount   FinancialAccount @relation(fields: [financialAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  profileId          Int?
+  profile            ImportProfile?   @relation(fields: [profileId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  fileName           String           @db.NVarChar(260)
+  /// SHA-256 of file content (warns if the same file is imported twice)
+  fileHash           String           @db.VarChar(64)
+  /// PREVIEW | COMMITTED | CANCELLED
+  status             String           @default("PREVIEW") @db.VarChar(12)
+  rowCount           Int              @default(0)
+  newCount           Int              @default(0)
+  duplicateCount     Int              @default(0)
+  errorCount         Int              @default(0)
+  importedCount      Int              @default(0)
+  createdAt          DateTime         @default(now())
+  committedAt        DateTime?
+
+  rows ImportRow[]
+  txns Txn[]
+
+  @@index([userId, createdAt])
+}
+
+model ImportRow {
+  id                  Int         @id @default(autoincrement())
+  batchId             Int
+  batch               ImportBatch @relation(fields: [batchId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  rowNumber           Int
+  rawJson             String      @db.NVarChar(Max)
+  txnDate             DateTime?   @db.Date
+  description         String?     @db.NVarChar(500)
+  /// IN | OUT
+  direction           String?     @db.VarChar(3)
+  amount              Decimal?    @db.Decimal(18, 2)
+  balance             Decimal?    @db.Decimal(18, 2)
+  reference           String?     @db.NVarChar(100)
+  dedupeHash          String?     @db.VarChar(64)
+  /// NEW | DUPLICATE | ERROR | IMPORTED | SKIPPED
+  status              String      @db.VarChar(12)
+  error               String?     @db.NVarChar(500)
+  suggestedCategoryId Int?
+  suggestedCategory   Category?   @relation(fields: [suggestedCategoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  suggestedScope      String?     @db.VarChar(10)
+  txnId               Int?
+  txn                 Txn?        @relation(fields: [txnId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([batchId])
+}
+
+// ──────────────────────────────── Budgets, recurring, goals ────────────────────────────────
+
+model Budget {
+  id         Int      @id @default(autoincrement())
+  userId     Int
+  user       User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// First day of the month
+  month      DateTime @db.Date
+  categoryId Int
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// PERSONAL | BUSINESS
+  scope      String   @db.VarChar(10)
+  amount     Decimal  @db.Decimal(18, 2)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([userId, month, categoryId, scope])
+}
+
+model RecurringPayment {
+  id                 Int               @id @default(autoincrement())
+  userId             Int
+  user               User              @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  name               String            @db.NVarChar(100)
+  /// EMI | SUBSCRIPTION | RENT | SIP | INSURANCE | UTILITY | OTHER
+  kind               String            @db.VarChar(20)
+  amount             Decimal           @db.Decimal(18, 2)
+  /// WEEKLY | MONTHLY | QUARTERLY | HALF_YEARLY | YEARLY
+  frequency          String            @db.VarChar(12)
+  nextDueDate        DateTime          @db.Date
+  endDate            DateTime?         @db.Date
+  financialAccountId Int?
+  financialAccount   FinancialAccount? @relation(fields: [financialAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  categoryId         Int?
+  category           Category?         @relation(fields: [categoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// PERSONAL | BUSINESS
+  scope              String            @db.VarChar(10)
+  loanId             Int?
+  loan               Loan?             @relation(fields: [loanId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  remindDaysBefore   Int               @default(3)
+  isActive           Boolean           @default(true)
+  notes              String?           @db.NVarChar(500)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  @@index([userId, nextDueDate])
+}
+
+model Goal {
+  id                       Int               @id @default(autoincrement())
+  userId                   Int
+  user                     User              @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  name                     String            @db.NVarChar(100)
+  /// EMERGENCY_FUND | PURCHASE | SAVINGS | DEBT_FREE | OTHER
+  kind                     String            @db.VarChar(20)
+  targetAmount             Decimal           @db.Decimal(18, 2)
+  targetDate               DateTime?         @db.Date
+  /// Progress comes from the linked account balance, or this manual figure
+  manualSavedAmount        Decimal?          @db.Decimal(18, 2)
+  linkedFinancialAccountId Int?
+  linkedFinancialAccount   FinancialAccount? @relation(fields: [linkedFinancialAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  priority                 Int               @default(3)
+  /// ACTIVE | ACHIEVED | PAUSED | CANCELLED
+  status                   String            @default("ACTIVE") @db.VarChar(12)
+  createdAt                DateTime          @default(now())
+  updatedAt                DateTime          @updatedAt
+
+  @@index([userId])
+}
+
+// ─────────────────────────────────────── Loans ───────────────────────────────────────
+
+model Loan {
+  id                   Int               @id @default(autoincrement())
+  userId               Int
+  user                 User              @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  lender               String            @db.NVarChar(100)
+  /// HOME | PERSONAL | VEHICLE | EDUCATION | BUSINESS | GOLD | CREDIT_CARD | OTHER
+  loanType             String            @db.VarChar(20)
+  /// PERSONAL | BUSINESS - drives tax treatment of interest in Phase 3
+  scope                String            @db.VarChar(10)
+  accountLast4         String?           @db.VarChar(4)
+  /// Original sanctioned/disbursed principal
+  principal            Decimal           @db.Decimal(18, 2)
+  annualRatePct        Decimal           @db.Decimal(7, 4)
+  /// FIXED | FLOATING
+  rateType             String            @db.VarChar(10)
+  tenureMonths         Int
+  emiAmount            Decimal           @db.Decimal(18, 2)
+  disbursedOn          DateTime          @db.Date
+  firstEmiDate         DateTime          @db.Date
+  /// For loans started before using FinDesk: tracking starts here with this outstanding principal
+  trackingFrom         DateTime          @db.Date
+  openingOutstanding   Decimal           @db.Decimal(18, 2)
+  processingFee        Decimal           @default(0) @db.Decimal(18, 2)
+  insuranceCost        Decimal           @default(0) @db.Decimal(18, 2)
+  foreclosureChargePct Decimal           @default(0) @db.Decimal(7, 4)
+  /// Liability ledger account holding the outstanding principal
+  ledgerAccountId      Int               @unique
+  ledgerAccount        LedgerAccount     @relation(fields: [ledgerAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// Account the EMI is debited from
+  repaymentAccountId   Int?
+  repaymentAccount     FinancialAccount? @relation(fields: [repaymentAccountId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  /// ACTIVE | CLOSED
+  status               String            @default("ACTIVE") @db.VarChar(10)
+  closedOn             DateTime?         @db.Date
+  notes                String?           @db.NVarChar(1000)
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  rateChanges       LoanRateChange[]
+  payments          LoanPayment[]
+  scenarios         LoanScenario[]
+  recurringPayments RecurringPayment[]
+
+  @@index([userId])
+}
+
+model LoanRateChange {
+  id              Int      @id @default(autoincrement())
+  loanId          Int
+  loan            Loan     @relation(fields: [loanId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  effectiveDate   DateTime @db.Date
+  annualRatePct   Decimal  @db.Decimal(7, 4)
+  newEmiAmount    Decimal? @db.Decimal(18, 2)
+  newTenureMonths Int?
+  note            String?  @db.NVarChar(300)
+  createdAt       DateTime @default(now())
+
+  @@index([loanId, effectiveDate])
+}
+
+model LoanPayment {
+  id            Int      @id @default(autoincrement())
+  loanId        Int
+  loan          Loan     @relation(fields: [loanId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  paidOn        DateTime @db.Date
+  /// EMI | PREPAYMENT | CHARGE | ADJUSTMENT
+  kind          String   @db.VarChar(12)
+  amount        Decimal  @db.Decimal(18, 2)
+  principalPart Decimal  @db.Decimal(18, 2)
+  interestPart  Decimal  @db.Decimal(18, 2)
+  chargesPart   Decimal  @default(0) @db.Decimal(18, 2)
+  txnId         Int?
+  txn           Txn?     @relation(fields: [txnId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  notes         String?  @db.NVarChar(300)
+  createdAt     DateTime @default(now())
+
+  @@index([loanId, paidOn])
+}
+
+/// Saved what-if simulations (prepayment, higher EMI, balance transfer).
+model LoanScenario {
+  id                Int      @id @default(autoincrement())
+  loanId            Int
+  loan              Loan     @relation(fields: [loanId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  name              String   @db.NVarChar(100)
+  /// JSON
+  inputJson         String   @db.NVarChar(Max)
+  /// JSON
+  resultSummaryJson String   @db.NVarChar(Max)
+  createdAt         DateTime @default(now())
+
+  @@index([loanId])
+}

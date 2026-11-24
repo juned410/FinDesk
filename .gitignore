@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
+apps/api/storage/
+.DS_Store
+.vscode/*
+!.vscode/extensions.json

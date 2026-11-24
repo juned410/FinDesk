@@ -1,0 +1,18 @@
+{
+  "name": "@findesk/finance-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure, deterministic financial calculations (loans now; tax and GST in later phases).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@findesk/shared": "*",
+    "decimal.js": "^10.6.0"
+  }
+}
